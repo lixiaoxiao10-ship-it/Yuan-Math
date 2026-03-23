@@ -447,6 +447,7 @@ img { transition: opacity .3s; }
     <div class="prog-row">
       <div class="p-dot active" id="pd0">⭐</div>
       <div class="p-dot" id="pd1">🔥</div>
+      <div class="p-dot" id="pd2">🔥</div>
     </div>
     <div class="cards-row" id="cardsRow"></div>
     <div id="qArea"></div>
@@ -775,25 +776,26 @@ let S = {
 };
 function load(){
   try{
-    // Try new key first
-    const d=JSON.parse(localStorage.getItem('pm_v5')||'null');
+    // Try current key first
+    const d=JSON.parse(localStorage.getItem('pm_v6')||'null');
     if(d){ S=d; return; }
-    // Migrate from old key pm_v4 — keep progress, discard cached questions
-    const old=JSON.parse(localStorage.getItem('pm_v4')||'null');
+    // Migrate from pm_v5 or pm_v4 — keep all progress, force fresh cards
+    const old = JSON.parse(localStorage.getItem('pm_v5')||null)
+             || JSON.parse(localStorage.getItem('pm_v4')||null);
     if(old){
-      S.streak      = old.streak      || 0;
-      S.correctLog  = old.correctLog  || [];
-      S.dex         = old.dex         || [];
-      S.usedE       = old.usedE       || [];
-      S.usedH       = old.usedH       || [];
-      S.milestones  = old.milestones  || [];
-      // Do NOT migrate todayQ / drawn — force fresh questions with corrected answers
-      S.lastDate    = '';   // forces genDraw() on init
-      localStorage.removeItem('pm_v4');  // clean up old key
+      S.streak     = old.streak     || 0;
+      S.correctLog = old.correctLog || [];
+      S.dex        = old.dex        || [];
+      S.usedE      = old.usedE      || [];
+      S.usedH      = old.usedH      || [];
+      S.milestones = old.milestones || [];
+      S.lastDate   = '';  // force fresh genDraw with corrected card ratio
+      localStorage.removeItem('pm_v5');
+      localStorage.removeItem('pm_v4');
     }
   }catch(e){}
 }
-function save(){ localStorage.setItem('pm_v5',JSON.stringify(S)); }
+function save(){ localStorage.setItem('pm_v6',JSON.stringify(S)); }
 
 /* =====================================================
    HELPERS
@@ -832,7 +834,8 @@ function init(){
   if(S.lastDate!==today()){
     S.lastDate=today();
     S.rewarded=false; S.newDrawUsed=false; S.replaceLeft=2; S.gameOver=false;
-    genDraw(); save();
+    genDraw();   // genDraw no longer resets S.rewarded
+    save();
   }
   renderAll();
 }
@@ -841,21 +844,24 @@ function init(){
    GENERATE 3 CARDS
 ===================================================== */
 function genDraw(){
-  const eq=pickQ('easy');
-  const hq=pickQ('hard');
-  const exclude=[eq.id,hq.id];
-  let bq; let att=0;
-  do{ bq=pickQ(Math.random()<.5?'easy':'hard'); att++; } while(exclude.includes(bq.id)&&att<20);
-  S.drawn=[eq,hq,bq];
-  S.flipped=[]; S.sel=null;
-  S.todayQ=S.drawn.map((q,i)=>({...q,status:'pending',userAnswer:'',ci:i}));
-  S.rewarded=false;
+  // 3 cards: 1 easy + 2 hard (fixed ratio)
+  const eq = pickQ('easy');
+  const hq1 = pickQ('hard');
+  const exclude = [eq.id, hq1.id];
+  let hq2 = pickQ('hard'); let att = 0;
+  while(exclude.includes(hq2.id) && att < 20){ hq2 = pickQ('hard'); att++; }
+  S.drawn = [eq, hq1, hq2];
+  S.flipped = []; S.sel = null;
+  S.todayQ = S.drawn.map((q,i) => ({...q, status:'pending', userAnswer:'', ci:i}));
+  // NOTE: do NOT touch S.rewarded here — managed externally
 }
 
 function newDraw(){
   if(S.newDrawUsed){ showToast('今天已经换过一次了，明天再换吧 😊'); return; }
+  const wasRewarded = S.rewarded;   // preserve reward state
   genDraw();
-  S.newDrawUsed=true;
+  S.rewarded = wasRewarded;         // restore — swapping cards can't earn extra reward
+  S.newDrawUsed = true;
   save(); renderAll();
   showToast('🎲 换题成功！今日不能再换了哦');
 }
@@ -868,9 +874,11 @@ function replaceQ(idx){
   const exclude=S.todayQ.map(q=>q.id);
   let newQ=pickQ(tq.type); let att=0;
   while(exclude.includes(newQ.id)&&att<15){ newQ=pickQ(tq.type); att++; }
+  const wasRewarded2 = S.rewarded;  // preserve — replacing a card can't re-earn reward
   S.drawn[idx]={...newQ};
   S.todayQ[idx]={...newQ,status:'pending',userAnswer:'',ci:idx};
   S.flipped=S.flipped.filter(i=>i!==idx);  // flip new card face-down
+  S.rewarded = wasRewarded2;
   S.replaceLeft--;
   S.sel=null;
   save(); renderAll();
@@ -1068,26 +1076,44 @@ function checkAns(){
 
   save(); renderCards(); renderQArea(); renderProg(); renderStats();
 
-  const hasE=S.todayQ.some(q=>q.type==='easy'&&q.status==='correct');
-  const hasH=S.todayQ.some(q=>q.type==='hard'&&q.status==='correct');
-  if(hasE&&hasH&&!S.rewarded){ S.rewarded=true; S.streak++; save(); setTimeout(showReward,700); }
-  if(S.gameOver&&!hasE&&!hasH) setTimeout(()=>showToast('😢 今天的机会用完了，明天继续加油！'),400);
+  const hasE  = S.todayQ.some(q=>q.type==='easy'&&q.status==='correct');
+  const allH  = S.todayQ.filter(q=>q.type==='hard').every(q=>q.status==='correct');
+  const allOk = hasE && allH;
+  if(allOk && !S.rewarded){ S.rewarded=true; S.streak++; save(); setTimeout(showReward,700); }
+  if(S.gameOver && !allOk) setTimeout(()=>showToast('😢 今天的机会用完了，明天继续加油！'),400);
 }
 
 /* =====================================================
    PROGRESS
 ===================================================== */
+function dotState(q){
+  if(!q) return '';
+  if(q.status==='correct') return 'done';
+  if(q.status==='failed')  return 'fail';
+  return 'active';
+}
+
 function renderProg(){
-  const hasE=S.todayQ.some(q=>q.type==='easy'&&q.status==='correct');
-  const hasH=S.todayQ.some(q=>q.type==='hard'&&q.status==='correct');
-  const failE=!hasE&&S.todayQ.some(q=>q.type==='easy'&&q.status==='failed');
-  const failH=!hasH&&S.todayQ.some(q=>q.type==='hard'&&q.status==='failed');
-  const d0=document.getElementById('pd0'), d1=document.getElementById('pd1');
+  const qs     = S.todayQ;
+  const easyQ  = qs.find(q=>q.type==='easy');
+  const hardQs = qs.filter(q=>q.type==='hard');
+  const hasE   = easyQ  && easyQ.status==='correct';
+  const allH   = hardQs.length>0 && hardQs.every(q=>q.status==='correct');
+
+  const d0=document.getElementById('pd0'), d1=document.getElementById('pd1'), d2=document.getElementById('pd2');
   if(!d0) return;
-  d0.className='p-dot'+(hasE?' done':failE?' fail':' active');
-  d0.textContent=hasE?'✅':failE?'❌':'⭐';
-  d1.className='p-dot'+(hasH?' done':failH?' fail':(hasE?' active':''));
-  d1.textContent=hasH?'✅':failH?'❌':'🔥';
+
+  // Dot 0 = easy
+  d0.className='p-dot '+ dotState(easyQ);
+  d0.textContent = easyQ?.status==='correct'?'✅': easyQ?.status==='failed'?'❌':'⭐';
+
+  // Dots 1 & 2 = the two hard questions
+  [d1,d2].forEach((dot,i)=>{
+    const hq = hardQs[i];
+    if(!dot) return;
+    dot.className='p-dot '+ dotState(hq);
+    dot.textContent = hq?.status==='correct'?'✅': hq?.status==='failed'?'❌':'🔥';
+  });
 
   const nb=document.getElementById('newDrawBtn');
   if(nb){ nb.disabled=S.newDrawUsed||S.gameOver;
@@ -1096,16 +1122,19 @@ function renderProg(){
       :'🎲 换一组新题目（每天限1次）'; }
 
   const hint=document.getElementById('drawHint');
-  if(S.gameOver&&!hasE&&!hasH)
+  const corrCount = S.todayQ.filter(q=>q.status==='correct').length;
+  if(S.rewarded)
+    hint.innerHTML='<strong style="color:#4ade80">🎉 今日目标达成！已获得宝可梦！</strong>';
+  else if(S.gameOver)
     hint.innerHTML='<strong style="color:#f87171">🚫 今天的机会已用完，明天加油！</strong>';
-  else if(hasE&&hasH)
-    hint.innerHTML='<strong style="color:#4ade80">🎉 今日目标达成！获得宝可梦！</strong>';
-  else if(hasE)
-    hint.innerHTML='基础题完成！挑战 <strong>🔥 挑战题</strong> 获得宝可梦！';
-  else if(hasH)
-    hint.innerHTML='挑战题完成！完成 <strong>⭐ 基础题</strong> 获得宝可梦！';
+  else if(corrCount===0)
+    hint.innerHTML='翻开卡牌选择题目！<br>答对 <strong>⭐ 1道基础</strong> + <strong>🔥 2道挑战</strong>，获得宝可梦！';
+  else if(corrCount===1)
+    hint.innerHTML='还差 <strong>2道</strong> 就能获得宝可梦！继续加油 💪';
+  else if(corrCount===2)
+    hint.innerHTML='最后 <strong>1道</strong> 了！冲啊 🔥';
   else
-    hint.innerHTML='翻开卡牌选择题目！<br><strong>⭐ 基础题</strong> + <strong>🔥 挑战题</strong> 各答对一道获得宝可梦！';
+    hint.innerHTML='<strong style="color:#4ade80">🎉 今日目标达成！已获得宝可梦！</strong>';
 }
 
 /* =====================================================
